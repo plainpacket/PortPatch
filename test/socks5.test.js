@@ -91,6 +91,16 @@ test('network errors are mapped to SOCKS5 reply codes', () => {
   assert.equal(socksErrorCode(new Error('unknown')), 0x01);
 });
 
+test('SSH channel-open failures from a remote egress map to specific SOCKS replies', () => {
+  const failure = (reason, description) => Object.assign(new Error(`(SSH) Channel open failure: ${description}`), { reason });
+  assert.equal(socksErrorCode(failure(1, 'administratively prohibited')), 0x02);
+  assert.equal(socksErrorCode(failure(2, 'Connection refused')), 0x05);
+  assert.equal(socksErrorCode(failure(2, 'No route to host')), 0x04);
+  assert.equal(socksErrorCode(failure(2, 'Network is unreachable')), 0x03);
+  assert.equal(socksErrorCode(failure(2, 'Connection timed out')), 0x06);
+  assert.equal(socksErrorCode(failure(4, 'resource shortage')), 0x01);
+});
+
 test('an oversized SOCKS handshake is rejected before it can exhaust memory', async () => {
   const socket = new MockSocket();
   const pending = negotiateSocks5(socket);

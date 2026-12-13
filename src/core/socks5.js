@@ -93,6 +93,16 @@ function failureReply(code = 0x01) {
 }
 
 function socksErrorCode(error) {
+  // A remote egress reports failures as an SSH channel-open failure with an
+  // RFC 4254 reason code instead of a socket error code.
+  if (error?.reason === 1) return 0x02;
+  if (error?.reason === 2) {
+    const description = String(error.message || '').toLowerCase();
+    if (description.includes('network is unreachable')) return 0x03;
+    if (description.includes('no route to host') || description.includes('host is unreachable')) return 0x04;
+    if (description.includes('timed out')) return 0x06;
+    return 0x05;
+  }
   if (error?.code === 'ECONNREFUSED') return 0x05;
   if (error?.code === 'ENETUNREACH') return 0x03;
   if (error?.code === 'EHOSTUNREACH' || error?.code === 'ENOTFOUND') return 0x04;
