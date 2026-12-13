@@ -194,6 +194,9 @@ function probeServerHostKey(server) {
 class RemoteConnection extends EventEmitter {
   constructor(server, secretProvider, logger, options = {}) {
     super();
+    // Every route that depends on this server watches its 'close' event, so
+    // the listener count grows with the number of routes, not with a leak.
+    this.setMaxListeners(0);
     this.server = server;
     this.secretProvider = secretProvider;
     this.logger = logger;

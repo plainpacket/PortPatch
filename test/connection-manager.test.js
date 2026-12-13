@@ -269,3 +269,17 @@ test('a RemoteConnection is permanently disposed after its SSH client closes', a
   await assert.rejects(connection.connect(), { code: 'CONNECTION_CANCELLED' });
   assert.equal(providerCalls, 1);
 });
+
+test('many routes can watch one SSH connection without a listener-leak warning', async () => {
+  const warnings = [];
+  const onWarning = (warning) => warnings.push(warning);
+  process.on('warning', onWarning);
+  try {
+    const connection = new RemoteConnection({ id: 'shared', name: 'shared', host: '127.0.0.1', port: 22, username: 'dev', authMode: 'agent' }, async () => ({}), () => {});
+    for (let index = 0; index < 25; index += 1) connection.once('close', () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(warnings.filter((warning) => warning.name === 'MaxListenersExceededWarning').length, 0);
+  } finally {
+    process.off('warning', onWarning);
+  }
+});
