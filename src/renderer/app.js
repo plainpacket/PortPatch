@@ -240,6 +240,10 @@ function nodeAggregate(nodeId) {
   };
 }
 
+function localExposureRoutes() {
+  return state.config.routes.filter((route) => route.source.nodeId === 'local' && route.target.nodeId === 'local');
+}
+
 function renderSidebar() {
   const nodes = [nodeById('local'), ...state.config.servers.map((server) => ({ ...server, kind: 'server' }))];
   $('#node-list').innerHTML = nodes.map((node) => {
@@ -306,6 +310,9 @@ function renderGraph() {
     const footer = aggregate.desired
       ? `${aggregate.desired} routes running - ${aggregate.connections} connections`
       : aggregate.routes ? `${aggregate.routes} routes - all stopped` : 'No connected routes';
+    const exposureBadges = node.kind === 'local'
+      ? localExposureRoutes().map((route) => `<button class="node-exposure-badge" data-local-exposure-route="${escapeHtml(route.id)}" type="button"><span>${escapeHtml(formatEdgeEndpoint(route.source.bindHost, route.source.port))}</span><i>&rarr;</i><span>${escapeHtml(formatEdgeEndpoint(route.target.host, route.target.port))}</span></button>`).join('')
+      : '';
     return `
       <article class="node-card ${node.kind === 'local' ? 'local' : ''} ${state.selectedNodeId === node.id ? 'selected' : ''}" data-node-id="${escapeHtml(node.id)}" aria-label="Drag ${escapeHtml(node.name)} to move it. Hold Ctrl and drag to create a route.">
         <div class="node-drag">
@@ -313,6 +320,7 @@ function renderGraph() {
           <span class="node-title"><strong>${escapeHtml(node.name)}</strong><span>${escapeHtml(meta)}</span></span>
           <button class="node-menu" type="button" data-edit-node="${escapeHtml(node.id)}" aria-label="Node settings">...</button>
         </div>
+        ${exposureBadges ? `<div class="node-exposure-list"><span class="node-exposure-label">LOCAL EXPOSURE</span>${exposureBadges}</div>` : ''}
         <div class="node-footer"><span class="node-health ${aggregate.desired ? 'active' : ''}"><i></i>${escapeHtml(footer)}</span><span>${node.kind === 'local' ? 'LOCAL' : `:${node.port}`}</span></div>
       </article>`;
   }).join('');
@@ -337,6 +345,10 @@ function renderGraph() {
   $$('[data-edit-node]').forEach((button) => button.addEventListener('click', (event) => {
     event.stopPropagation();
     editNode(button.dataset.editNode);
+  }));
+  $$('[data-local-exposure-route]').forEach((button) => button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openRouteEditor(button.dataset.localExposureRoute);
   }));
   $$('.node-card').forEach((card) => card.addEventListener('pointerdown', beginNodeInteraction));
 
@@ -446,7 +458,7 @@ function formatEdgeEndpoint(host, port) {
 }
 
 function renderEdges() {
-  const groups = state.config.routes.map((route) => {
+  const groups = state.config.routes.filter((route) => !(route.source.nodeId === 'local' && route.target.nodeId === 'local')).map((route) => {
     const geometry = routeGeometry(route);
     const { path } = geometry;
     const status = routeStatus(route.id);
@@ -531,6 +543,7 @@ function canvasPoint(clientX, clientY) {
 
 function beginNodeInteraction(event) {
   event.stopPropagation();
+  if (event.target.closest('[data-local-exposure-route]')) return;
   if (event.ctrlKey) beginEdgeDraft(event);
   else beginNodeDrag(event);
 }
@@ -699,9 +712,40 @@ function selectRoute(routeId) {
 
 function renderInspector() {
   const route = state.config.routes.find((item) => item.id === state.selectedRouteId);
-  $('#inspector-empty').classList.toggle('is-hidden', Boolean(route));
-  $('#inspector-content').classList.toggle('is-hidden', !route);
+  const node = state.selectedNodeId ? nodeById(state.selectedNodeId) : null;
+  const hasSelection = Boolean(route || node);
+  $('#inspector-empty').classList.toggle('is-hidden', hasSelection);
+  $('#inspector-content').classList.toggle('is-hidden', !hasSelection);
+  if (!route && node) {
+    $('#inspector-content').classList.remove('is-hidden');
+    const related = state.config.routes.filter((item) => item.source.nodeId === node.id || item.target.nodeId === node.id);
+    const exposures = node.id === 'local' ? localExposureRoutes() : [];
+    $('#inspector-content').innerHTML = `
+      <span class="inspector-kicker">${node.kind === 'local' ? 'LOCAL COMPUTER' : 'SSH SERVER'}</span>
+      <div class="inspector-title-row"><h2>${escapeHtml(node.name)}</h2><span class="status-pill">${related.length} routes</span></div>
+      <p class="inspector-description">${node.kind === 'local' ? 'This computer can listen on a public address and forward traffic to a local service.' : `SSH endpoint ${escapeHtml(node.username)}@${escapeHtml(node.host)}:${node.port}.`}</p>
+      ${node.kind === 'local' ? `<button id="expose-local-service-button" class="button button-primary wide" type="button">Expose local service</button>
+        <div class="inspector-section-title">LOCAL EXPOSURES</div>
+        ${exposures.length ? `<div class="inspector-route-list">${exposures.map((item) => `<button class="inspector-route-item" data-local-exposure-inspector-route="${escapeHtml(item.id)}" type="button"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(formatEdgeEndpoint(item.source.bindHost, item.source.port))} &rarr; ${escapeHtml(formatEdgeEndpoint(item.target.host, item.target.port))}</span></button>`).join('')}</div>` : '<div class="inspector-note">No local services are exposed yet.</div>'}` : `<div class="inspector-note">${related.length ? `${related.length} connected route${related.length === 1 ? '' : 's'} use this server.` : 'No connected routes yet.'}</div>`}`;
+    if (node.kind === 'local') {
+      $('#expose-local-service-button').addEventListener('click', openLocalServiceEditor);
+      $$('[data-local-exposure-inspector-route]').forEach((button) => button.addEventListener('click', () => openRouteEditor(button.dataset.localExposureInspectorRoute)));
+    }
+    return;
+  }
   if (!route) return;
+  if (state.routeEditor?.inline) {
+    const content = $('#inspector-content');
+    content.classList.remove('is-hidden');
+    // Status and traffic updates re-render the inspector several times per
+    // second. Keep an open editor in place so typed values and its event
+    // handlers survive those updates.
+    const existingForm = $('#edge-route-form', content);
+    if (existingForm?.dataset.routeId === route.id) return;
+    content.innerHTML = routeEditorTemplate(route, state.routeEditor.isNew, true);
+    bindRouteEditorEvents();
+    return;
+  }
   const status = routeStatus(route.id);
   const isDraft = Boolean(state.routeEditor?.isNew && state.routeEditor.routeId === route.id);
   const isRunning = status.desired;
@@ -1074,16 +1118,17 @@ function editNode(nodeId) {
   else openServerModal(nodeId);
 }
 
-function routeEditorTemplate(route, isNew) {
+function routeEditorTemplate(route, isNew, inline = false) {
   const exposed = routeRequiresExternalConsent(route.source.nodeId, route.source.bindHost);
   return `
-    <form id="edge-route-form" class="edge-editor-card" data-route-id="${escapeHtml(route.id)}">
+    <form id="edge-route-form" class="edge-editor-card ${inline ? 'local-exposure-editor' : ''}" data-route-id="${escapeHtml(route.id)}">
       <div class="edge-editor-context">
-        <span>${escapeHtml(nodeName(route.source.nodeId))}</span>
+        <span>${inline ? 'Expose local service' : escapeHtml(nodeName(route.source.nodeId))}</span>
         <i>&rarr;</i>
-        <span>${escapeHtml(nodeName(route.target.nodeId))}</span>
+        <span>${inline ? 'this computer' : escapeHtml(nodeName(route.target.nodeId))}</span>
         <button id="edge-editor-close" type="button" aria-label="${isNew ? 'Discard route' : 'Close editor'}">x</button>
       </div>
+      ${inline ? '<p class="local-exposure-help">Make a local service reachable through another port on this computer. The listener stays blocked until you explicitly allow external access.</p>' : ''}
       <div class="edge-editor-main">
         <input id="edge-source-port" class="edge-port-input" type="number" min="1" max="65535" value="${route.source.port || ''}" placeholder="port" aria-label="Listen port" required>
         <span class="edge-editor-arrow">&rarr;</span>
@@ -1114,7 +1159,7 @@ function routeEditorTemplate(route, isNew) {
 function positionRouteEditor() {
   const editorState = state.routeEditor;
   const editor = $('#edge-route-form');
-  if (!editorState || !editor) return;
+  if (!editorState || !editor || editorState.inline) return;
   const route = state.config.routes.find((item) => item.id === editorState.routeId);
   if (!route) return;
   const geometry = routeGeometry(route);
@@ -1131,7 +1176,9 @@ function closeRouteEditor(discardNew = true) {
     if (state.selectedRouteId === editorState.routeId) state.selectedRouteId = null;
     delete state.statuses[editorState.routeId];
     renderAll();
+    return;
   }
+  if (editorState?.inline) renderAll();
 }
 
 function refreshRouteEditorFields() {
@@ -1153,15 +1200,23 @@ function renderRouteEditor() {
   if (!editorState) return;
   const route = state.config.routes.find((item) => item.id === editorState.routeId);
   if (!route) return closeRouteEditor(false);
-  $('#edge-editor-layer').innerHTML = routeEditorTemplate(route, editorState.isNew);
-  positionRouteEditor();
+  if (editorState.inline) {
+    renderInspector();
+  } else {
+    $('#edge-editor-layer').innerHTML = routeEditorTemplate(route, editorState.isNew);
+    positionRouteEditor();
+    bindRouteEditorEvents();
+  }
+  if (editorState.isNew) $('#edge-source-port').focus();
+}
+
+function bindRouteEditorEvents() {
   $('#edge-editor-close').addEventListener('click', () => closeRouteEditor(true));
   $('#edge-protocol').addEventListener('change', refreshRouteEditorFields);
   $('#edge-source-bind').addEventListener('input', refreshRouteEditorFields);
   $('#edge-route-form').addEventListener('pointerdown', (event) => event.stopPropagation());
   $('#edge-route-form').addEventListener('submit', saveRouteEditor);
   refreshRouteEditorFields();
-  if (editorState.isNew) $('#edge-source-port').focus();
 }
 
 function createRouteEdge(sourceNodeId, targetNodeId) {
@@ -1183,6 +1238,25 @@ function createRouteEdge(sourceNodeId, targetNodeId) {
   renderRouteEditor();
 }
 
+function openLocalServiceEditor() {
+  closeRouteEditor(true);
+  const route = {
+    id: makeId('route'),
+    name: 'Local service exposure',
+    protocol: 'tcp',
+    source: { nodeId: 'local', bindHost: '0.0.0.0', port: '' },
+    target: { nodeId: 'local', host: '127.0.0.1', port: '' },
+    reconnect: true,
+    allowExternal: false,
+  };
+  state.config.routes.push(route);
+  state.selectedRouteId = route.id;
+  state.selectedNodeId = 'local';
+  state.routeEditor = { routeId: route.id, isNew: true, inline: true };
+  renderAll();
+  renderRouteEditor();
+}
+
 function openRouteEditor(routeId) {
   if (state.routeEditor?.routeId === routeId) return;
   closeRouteEditor(true);
@@ -1190,7 +1264,11 @@ function openRouteEditor(routeId) {
   if (!route) return;
   state.selectedRouteId = route.id;
   state.selectedNodeId = null;
-  state.routeEditor = { routeId: route.id, isNew: false };
+  state.routeEditor = {
+    routeId: route.id,
+    isNew: false,
+    inline: route.source.nodeId === 'local' && route.target.nodeId === 'local',
+  };
   renderAll();
   renderRouteEditor();
 }
@@ -1358,7 +1436,7 @@ function helpTemplate() {
         <div class="help-item"><kbd>Ctrl + drag</kbd><div><strong>Create a route</strong><span>Drag from the listening node to the destination node.</span></div></div>
         <div class="help-item"><kbd>Drag empty space</kbd><div><strong>Pan the map</strong><span>Move the viewport without changing node positions.</span></div></div>
         <div class="help-item"><kbd>Mouse wheel</kbd><div><strong>Zoom</strong><span>Zoom around the current pointer position.</span></div></div>
-        <div class="help-item"><kbd>Click an edge</kbd><div><strong>Edit a route</strong><span>Change ports and advanced forwarding settings inline.</span></div></div>
+        <div class="help-item"><kbd>Click an edge</kbd><div><strong>Edit a route</strong><span>Change ports and advanced forwarding settings inline. Select Local computer to expose a local service through another port.</span></div></div>
         <div class="help-item"><kbd>Close window</kbd><div><strong>Keep routes active</strong><span>PortPatch continues running from the system tray.</span></div></div>
       </div>
     </div>

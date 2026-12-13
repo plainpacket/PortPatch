@@ -14,6 +14,7 @@ Current version: `0.4.2` - MIT License
 - Parallel routes between the same nodes are separated into distinct curved lanes
 - Private keys in `~/.ssh` are detected locally when adding a server
 - Local-to-remote, remote-to-local, and remote-to-remote TCP relays
+- Local service exposure: publish a service bound to `127.0.0.1` through a separate local listener such as `0.0.0.0:9999`
 - SOCKS5 routes in either direction
   - Listen on your computer and use a remote server as the egress
   - Listen on a remote server and use your computer as the egress
@@ -70,8 +71,9 @@ For a browser, configure `127.0.0.1:1080` as its SOCKS5 proxy and enable proxy-b
 2. Select `Add server`, then enter the SSH address, user, and authentication method. For private-key authentication, PortPatch silently selects a recognized key from `~/.ssh`; open `Private key options` only when you need another file or a passphrase. SSH Agent mode uses keys already unlocked in Windows OpenSSH Agent/Pageant, or in an `ssh-agent` reachable through `SSH_AUTH_SOCK` on Linux.
 3. Select `Test connection`, verify the SHA-256 host-key fingerprint, and trust it only if it is correct. PortPatch does not send a password or private key before this confirmation.
 4. Hold `Ctrl` and drag the node that should accept connections onto the node that should receive the traffic. Drag without `Ctrl` to rearrange nodes, drag the background to pan, and use the mouse wheel to zoom.
-5. Enter the two ports in the compact editor on the new edge. Open `Advanced` only when you need to change addresses, route type, exposure consent, or reconnection behavior.
-6. Close the window to keep routes running in the system tray. Use the tray menu, or the power-icon Quit button in the top bar, to quit completely; use the Quit button specifically if your Linux desktop does not display the tray icon (see [Current limitations](#current-limitations)).
+5. To publish a service running only on this computer, select `Local computer` and choose `Expose local service`. Enter the public listener port and the local service port, then explicitly accept the exposure warning before saving.
+6. Enter the two ports in the compact editor on a new edge. Open `Advanced` only when you need to change addresses, route type, exposure consent, or reconnection behavior.
+7. Close the window to keep routes running in the system tray. Use the tray menu, or the power-icon Quit button in the top bar, to quit completely; use the Quit button specifically if your Linux desktop does not display the tray icon (see [Current limitations](#current-limitations)).
 
 Select the `?` button at any time to review the map controls.
 

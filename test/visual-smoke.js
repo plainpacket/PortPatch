@@ -19,6 +19,7 @@ const demoConfig = {
     { id: 'llm', name: 'GPU LLM API', protocol: 'tcp', source: { nodeId: 'local', bindHost: '127.0.0.1', port: 18000 }, target: { nodeId: 'gpu', host: '127.0.0.1', port: 8000 }, reconnect: true },
     { id: 'intranet', name: 'Private Site Proxy', protocol: 'socks5', source: { nodeId: 'local', bindHost: '127.0.0.1', port: 1080 }, target: { nodeId: 'private', host: '127.0.0.1', port: 0 }, reconnect: true },
     { id: 'internet', name: 'Research Server Internet Egress', protocol: 'socks5', source: { nodeId: 'lab', bindHost: '127.0.0.1', port: 1080 }, target: { nodeId: 'local', host: '127.0.0.1', port: 0 }, reconnect: true },
+    { id: 'local-exposure', name: 'Local service exposure', protocol: 'tcp', source: { nodeId: 'local', bindHost: '0.0.0.0', port: 9999 }, target: { nodeId: 'local', host: '127.0.0.1', port: 8000 }, reconnect: true, allowExternal: true },
   ],
 };
 
@@ -161,6 +162,49 @@ async function run() {
     throw new Error(`Loopback edge label validation failed: ${loopbackLabel}`);
   }
   await capture(window, '01-graph.png');
+
+  const localExposure = await executeChecked(window, 'open local exposure controls', `(() => {
+    document.querySelector('[data-node-list-id="local"]').click();
+    return {
+      exposeButton: Boolean(document.querySelector('#expose-local-service-button')),
+      badges: document.querySelectorAll('[data-local-exposure-route]').length,
+      graphEdges: document.querySelectorAll('.edge-group').length,
+    };
+  })()`);
+  if (!localExposure.exposeButton || localExposure.badges !== 1 || localExposure.graphEdges !== 3) {
+    throw new Error(`Local exposure presentation validation failed: ${JSON.stringify(localExposure)}`);
+  }
+  await executeChecked(window, 'open local exposure editor', `document.querySelector('#expose-local-service-button').click()`);
+  const localExposureEditor = await executeChecked(window, 'inspect local exposure editor', `({
+    inline: document.querySelector('#edge-route-form')?.classList.contains('local-exposure-editor'),
+    bindAddress: document.querySelector('#edge-source-bind')?.value,
+    targetAddress: document.querySelector('#edge-target-host')?.value,
+    warningVisible: !document.querySelector('#edge-exposure-warning')?.classList.contains('is-hidden')
+  })`);
+  if (!localExposureEditor.inline || localExposureEditor.bindAddress !== '0.0.0.0'
+    || localExposureEditor.targetAddress !== '127.0.0.1' || !localExposureEditor.warningVisible) {
+    throw new Error(`Local exposure editor validation failed: ${JSON.stringify(localExposureEditor)}`);
+  }
+  await executeChecked(window, 'type into local exposure editor', `(() => {
+    document.querySelector('#edge-source-port').value = '9443';
+    document.querySelector('#edge-target-port').value = '8443';
+    return true;
+  })()`);
+  window.webContents.send('route:status', { ...demoStatuses.llm, bytesUp: demoStatuses.llm.bytesUp + 1024 });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const editorAfterStatus = await executeChecked(window, 'inspect local exposure editor after a status update', `({
+    sourcePort: document.querySelector('#edge-source-port')?.value,
+    targetPort: document.querySelector('#edge-target-port')?.value,
+  })`);
+  if (editorAfterStatus.sourcePort !== '9443' || editorAfterStatus.targetPort !== '8443') {
+    throw new Error(`A route status update reset the local exposure editor: ${JSON.stringify(editorAfterStatus)}`);
+  }
+  await executeChecked(window, 'close local exposure editor', `(() => {
+    document.querySelector('#edge-editor-close').click();
+    return !document.querySelector('#edge-route-form');
+  })()`).then((closed) => {
+    if (!closed) throw new Error('The local exposure editor did not close after a status update.');
+  });
 
   const stagedNodeMove = await executeChecked(window, 'stage two node moves while the first save is pending', `(() => {
     const source = document.querySelector('[data-node-id="local"]');

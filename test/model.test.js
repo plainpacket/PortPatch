@@ -145,6 +145,16 @@ test('wildcard listeners reject overlapping duplicate ports and self-loops', () 
   );
 });
 
+test('a local service can be exposed through a separate local listener', () => {
+  const config = createDefaultConfig();
+  config.routes = [{
+    id: 'local-exposure', name: 'Expose local service', protocol: 'tcp', allowExternal: true,
+    source: { nodeId: 'local', bindHost: '0.0.0.0', port: 9999 },
+    target: { nodeId: 'local', host: '127.0.0.1', port: 8000 },
+  }];
+  assert.deepEqual(validateConfig(config).errors, []);
+});
+
 test('a TCP route rejects a duplicate listener port', () => {
   const config = createDefaultConfig();
   config.routes = [
