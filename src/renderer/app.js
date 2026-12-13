@@ -96,7 +96,9 @@ function canonicalHost(value) {
 
 function isLoopbackBind(value) {
   const host = canonicalHost(value);
-  if (host === 'localhost' || host.startsWith('127.')) return true;
+  if (host === 'localhost') return true;
+  const octets = host.split('.');
+  if (octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255)) return octets[0] === '127';
   const groups = expandIpv6(host);
   return Boolean(groups && groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1);
 }
