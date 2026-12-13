@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-isolation=none test/english-only.test.js test/model.test.js test/socks5.test.js test/config-store.test.js test/secret-store.test.js test/credential-policy.test.js test/ssh-key-discovery.test.js test/linux-autostart.test.js test/route-intent-store.test.js test/connection-manager.test.js test/relay-engine.test.js test/ssh-relay-integration.test.js",
+    "test": "node --test --test-isolation=none test/english-only.test.js test/model.test.js test/socks5.test.js test/config-store.test.js test/secret-store.test.js test/credential-policy.test.js test/ssh-key-discovery.test.js test/linux-autostart.test.js test/route-intent-store.test.js test/connection-manager.test.js test/relay-engine.test.js test/diagnostics.test.js test/ssh-relay-integration.test.js",
     "demo": "electron scripts/capture-demo.js",
     "demo:tray": "electron scripts/capture-tray-demo.js",
     "icons": "electron scripts/rasterize-icons.js",

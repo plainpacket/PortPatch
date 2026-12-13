@@ -3,6 +3,7 @@
 const net = require('node:net');
 const { LOCAL_NODE_ID, routeSignature } = require('./model');
 const { handleSocks5 } = require('./socks5');
+const { STAGES, annotate, diagnose } = require('./diagnostics');
 const MAX_CONNECTIONS_PER_ROUTE = 256;
 
 function initialStatus(routeId) {
@@ -16,6 +17,9 @@ function initialStatus(routeId) {
     boundPort: null,
     retryInMs: null,
     lastError: null,
+    diagnosis: null,
+    failedConnections: 0,
+    lastConnectionError: null,
     startedAt: null,
   };
 }
@@ -71,13 +75,38 @@ function dialLocal(host, port, timeoutMs = 12_000) {
 }
 
 class RelayEngine {
-  constructor(getConfig, connectionManager, logger = () => {}, onStatus = () => {}) {
+  constructor(getConfig, connectionManager, logger = () => {}, onStatus = () => {}, options = {}) {
     this.getConfig = getConfig;
     this.connectionManager = connectionManager;
     this.logger = logger;
     this.onStatus = onStatus;
+    this.platform = options.platform || process.platform;
     this.runtime = new Map();
     this.shuttingDown = false;
+  }
+
+  describeNode(nodeId) {
+    const config = this.getConfig();
+    if (nodeId === LOCAL_NODE_ID) return { kind: 'local', name: config.localNode?.name || 'this computer' };
+    const server = (config.servers || []).find((item) => item.id === nodeId);
+    return server ? { ...server, kind: 'server' } : { kind: 'server', name: nodeId };
+  }
+
+  diagnoseError(error) {
+    const context = error?.diagnosticContext || {};
+    const config = this.getConfig();
+    try {
+      return diagnose(error, {
+        ...context,
+        platform: this.platform,
+        localName: config.localNode?.name || 'this computer',
+        node: context.nodeId ? this.describeNode(context.nodeId) : undefined,
+        nodes: (context.nodeIds || []).map((nodeId) => this.describeNode(nodeId)),
+      });
+    } catch (failure) {
+      this.logger('warn', 'Could not build a diagnosis for an error.', { error: failure.message });
+      return null;
+    }
   }
 
   getRoute(routeId) {
@@ -116,6 +145,7 @@ class RelayEngine {
   }
 
   emit(runtime, patch = {}) {
+    if (patch.lastError === null && !('diagnosis' in patch)) patch = { ...patch, diagnosis: null };
     runtime.status = {
       ...runtime.status,
       ...patch,
@@ -143,6 +173,8 @@ class RelayEngine {
       return Promise.resolve(this.status(routeId));
     }
     if (runtime.startPromise && runtime.startToken === runtime.token) return runtime.startPromise;
+    runtime.status.failedConnections = 0;
+    runtime.status.lastConnectionError = null;
     const previousStart = runtime.startPromise;
     clearTimeout(runtime.retryTimer);
     runtime.retryTimer = null;
@@ -204,21 +236,34 @@ class RelayEngine {
       const remoteNodeIds = [...new Set([route.source.nodeId, route.target.nodeId].filter((nodeId) => nodeId !== LOCAL_NODE_ID))];
       for (const nodeId of remoteNodeIds) {
         if (!runtime.desired || token !== runtime.token || this.shuttingDown) return;
-        const connection = await this.connectionManager.get(nodeId);
+        let connection;
+        try {
+          connection = await this.connectionManager.get(nodeId);
+        } catch (error) {
+          throw annotate(error, { stage: STAGES.SSH, nodeId });
+        }
         if (!runtime.desired || token !== runtime.token || this.shuttingDown) return;
         dependencyConnections.push(connection);
       }
       if (!runtime.desired || token !== runtime.token || this.shuttingDown) return;
-      onDependencyClose = () => onLost(new Error('A required SSH connection was lost.'));
+      onDependencyClose = () => onLost(annotate(new Error('A required SSH connection was lost.'), {
+        stage: STAGES.SSH_LOST,
+        nodeIds: remoteNodeIds,
+      }));
       for (const connection of dependencyConnections) connection.once('close', onDependencyClose);
       let listener;
+      const listenContext = { bindHost: route.source.bindHost, port: route.source.port, nodeId: route.source.nodeId };
       if (route.source.nodeId === LOCAL_NODE_ID) {
-        listener = await listenLocal(route.source.bindHost, route.source.port, onConnection, onLost);
+        listener = await listenLocal(route.source.bindHost, route.source.port, onConnection, onLost)
+          .catch((error) => { throw annotate(error, { ...listenContext, stage: STAGES.LOCAL_LISTEN }); });
       } else {
         const connection = dependencyConnections.find((item) => item.server.id === route.source.nodeId);
         listener = await connection.listen(route.source.bindHost, route.source.port, onConnection, () => onLost(
-          new Error('The remote listener closed because its SSH connection was lost.'),
-        ));
+          annotate(new Error('The remote listener closed because its SSH connection was lost.'), {
+            stage: STAGES.SSH_LOST,
+            nodeIds: [route.source.nodeId],
+          }),
+        )).catch((error) => { throw annotate(error, { ...listenContext, stage: STAGES.REMOTE_LISTEN }); });
       }
       const closeListener = listener.close;
       listener.close = async () => {
@@ -249,8 +294,9 @@ class RelayEngine {
         for (const connection of dependencyConnections) connection.off('close', onDependencyClose);
       }
       if (!runtime.desired || token !== runtime.token) return;
-      this.logger('error', `${route.name} route failed to start`, { routeId: route.id, error: error.message });
-      this.emit(runtime, { state: 'error', lastError: error.message, boundPort: null });
+      const diagnosis = this.diagnoseError(error);
+      this.logger('error', `${route.name} route failed to start`, { routeId: route.id, error: error.message, diagnosis: diagnosis?.id });
+      this.emit(runtime, { state: 'error', lastError: error.message, diagnosis, boundPort: null });
       this.scheduleRetry(route, runtime, token);
       throw error;
     }
@@ -270,11 +316,12 @@ class RelayEngine {
     if (token !== runtime.token || !runtime.desired || this.shuttingDown) return;
     this.logger('warn', `${route.name} listener was lost`, { routeId: route.id, error: error?.message });
     const lastError = error?.message || 'The listener was lost.';
+    const diagnosis = error ? this.diagnoseError(error) : null;
     if (!route.reconnect) {
-      this.emit(runtime, { state: 'error', lastError, boundPort: null, retryInMs: null });
+      this.emit(runtime, { state: 'error', lastError, diagnosis, boundPort: null, retryInMs: null });
       return;
     }
-    this.emit(runtime, { state: 'reconnecting', lastError, boundPort: null });
+    this.emit(runtime, { state: 'reconnecting', lastError, diagnosis, boundPort: null });
     this.scheduleRetry(route, runtime, token);
   }
 
@@ -359,13 +406,39 @@ class RelayEngine {
         sourceAddress: info?.sourceAddress,
         error: error.message,
       });
+      this.recordConnectionFailure(route, runtime, error);
     }
   }
 
+  recordConnectionFailure(route, runtime, error) {
+    // Only failures to reach the target count. A SOCKS client that sends a
+    // malformed or unsupported request is a client problem, not a route one.
+    const context = error?.diagnosticContext;
+    if (!context || ![STAGES.DIAL, STAGES.SSH].includes(context.stage)) return;
+    if (!runtime.desired || this.shuttingDown) return;
+    runtime.status.failedConnections += 1;
+    runtime.status.lastConnectionError = {
+      message: error.message,
+      at: new Date().toISOString(),
+      destination: context.targetHost ? `${context.targetHost}:${context.targetPort}` : null,
+      diagnosis: this.diagnoseError(error),
+    };
+    this.emit(runtime);
+  }
+
   async dial(route, sourceInfo, host, port) {
-    if (route.target.nodeId === LOCAL_NODE_ID) return dialLocal(host, port);
-    const connection = await this.connectionManager.get(route.target.nodeId);
-    return connection.dial(sourceInfo?.sourceAddress, sourceInfo?.sourcePort, host, port);
+    const context = { stage: STAGES.DIAL, nodeId: route.target.nodeId, targetHost: host, targetPort: port };
+    if (route.target.nodeId === LOCAL_NODE_ID) {
+      return dialLocal(host, port).catch((error) => { throw annotate(error, context); });
+    }
+    let connection;
+    try {
+      connection = await this.connectionManager.get(route.target.nodeId);
+    } catch (error) {
+      throw annotate(error, { ...context, stage: STAGES.SSH });
+    }
+    return connection.dial(sourceInfo?.sourceAddress, sourceInfo?.sourcePort, host, port)
+      .catch((error) => { throw annotate(error, context); });
   }
 
   async stop(routeId) {
@@ -392,6 +465,8 @@ class RelayEngine {
       boundPort: null,
       retryInMs: null,
       lastError: null,
+      failedConnections: 0,
+      lastConnectionError: null,
       startedAt: null,
     });
     return this.status(routeId);

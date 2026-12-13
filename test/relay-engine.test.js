@@ -351,3 +351,159 @@ test('stopping while the first dependency connects does not authenticate a later
   assert.equal(remoteB.listenCalls, 0);
   assert.equal(engine.status(route.id).state, 'idle');
 });
+
+async function unusedPort() {
+  const server = await createServer(() => {});
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+function waitFor(predicate, timeoutMs = 2000) {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (predicate()) return resolve();
+      if (Date.now() - started > timeoutMs) return reject(new Error('Timed out waiting for condition.'));
+      setTimeout(check, 10);
+    };
+    check();
+  });
+}
+
+test('a listen port conflict reports a diagnosis with the port owner lookup', async (context) => {
+  const occupied = await createServer(() => {});
+  context.after(() => new Promise((resolve) => occupied.close(resolve)));
+  const route = {
+    id: 'conflict', name: 'Conflict', protocol: 'tcp', reconnect: false,
+    source: { nodeId: 'local', bindHost: '127.0.0.1', port: occupied.address().port },
+    target: { nodeId: 'local', host: '127.0.0.1', port: 1 },
+  };
+  const engine = new RelayEngine(() => ({ routes: [route], servers: [], localNode: { name: 'Laptop' } }), { closeAll() {} }, () => {}, () => {}, { platform: 'linux' });
+  context.after(() => engine.shutdown());
+  await assert.rejects(engine.start(route.id), { code: 'EADDRINUSE' });
+  const status = engine.status(route.id);
+  assert.equal(status.state, 'error');
+  assert.equal(status.diagnosis.id, 'local-port-in-use');
+  assert.match(status.diagnosis.title, /on Laptop/);
+  await engine.stop(route.id);
+  assert.equal(engine.status(route.id).diagnosis, null);
+});
+
+test('a running route counts failed target connections and diagnoses the last one', async (context) => {
+  const closedPort = await unusedPort();
+  const route = {
+    id: 'refused', name: 'Refused target', protocol: 'tcp', reconnect: false,
+    source: { nodeId: 'local', bindHost: '127.0.0.1', port: 0 },
+    target: { nodeId: 'local', host: '127.0.0.1', port: closedPort },
+  };
+  const engine = new RelayEngine(() => ({ routes: [route], servers: [] }), { closeAll() {} }, () => {}, () => {}, { platform: 'linux' });
+  context.after(() => engine.shutdown());
+  await engine.start(route.id);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const socket = await connect(engine.status(route.id).boundPort);
+    await new Promise((resolve) => socket.once('close', resolve));
+  }
+  await waitFor(() => engine.status(route.id).failedConnections === 2);
+  const status = engine.status(route.id);
+  assert.equal(status.state, 'running');
+  assert.equal(status.lastConnectionError.destination, `127.0.0.1:${closedPort}`);
+  assert.equal(status.lastConnectionError.diagnosis.id, 'dial-refused');
+  await engine.stop(route.id);
+  assert.equal(engine.status(route.id).failedConnections, 0);
+  assert.equal(engine.status(route.id).lastConnectionError, null);
+});
+
+test('a malformed SOCKS request is not counted as a route failure', async (context) => {
+  const route = {
+    id: 'socks-client-error', name: 'SOCKS client error', protocol: 'socks5', reconnect: false,
+    source: { nodeId: 'local', bindHost: '127.0.0.1', port: 0 },
+    target: { nodeId: 'local', host: '', port: 0 },
+  };
+  const logs = [];
+  const engine = new RelayEngine(() => ({ routes: [route], servers: [] }), { closeAll() {} }, (level, message) => logs.push(message));
+  context.after(() => engine.shutdown());
+  await engine.start(route.id);
+  const socket = await connect(engine.status(route.id).boundPort);
+  socket.resume();
+  socket.write(Buffer.from([0x04, 0x01]));
+  await new Promise((resolve) => socket.once('close', resolve));
+  await waitFor(() => logs.some((message) => message.includes('relay failure')));
+  assert.equal(engine.status(route.id).failedConnections, 0);
+});
+
+test('an SSH forwarding refusal on the target server is diagnosed with that server', async (context) => {
+  class ProhibitingRemote extends EventEmitter {
+    constructor() {
+      super();
+      this.server = { id: 'gpu' };
+    }
+
+    dial() {
+      return Promise.reject(Object.assign(new Error('(SSH) Channel open failure: administratively prohibited'), { reason: 1 }));
+    }
+  }
+  const remote = new ProhibitingRemote();
+  const route = {
+    id: 'prohibited', name: 'Prohibited', protocol: 'tcp', reconnect: false,
+    source: { nodeId: 'local', bindHost: '127.0.0.1', port: 0 },
+    target: { nodeId: 'gpu', host: '127.0.0.1', port: 8000 },
+  };
+  const config = { routes: [route], servers: [{ id: 'gpu', name: 'GPU Server', host: 'gpu.example.com', port: 22 }] };
+  const engine = new RelayEngine(() => config, { get: async () => remote, closeAll() {} });
+  context.after(() => engine.shutdown());
+  await engine.start(route.id);
+  const socket = await connect(engine.status(route.id).boundPort);
+  await new Promise((resolve) => socket.once('close', resolve));
+  await waitFor(() => engine.status(route.id).failedConnections === 1);
+  const { diagnosis } = engine.status(route.id).lastConnectionError;
+  assert.equal(diagnosis.id, 'dial-prohibited');
+  assert.match(diagnosis.title, /GPU Server/);
+});
+
+test('an SSH login failure at start is diagnosed with the server details', async (context) => {
+  const route = {
+    id: 'auth', name: 'Auth failure', protocol: 'tcp', reconnect: false,
+    source: { nodeId: 'local', bindHost: '127.0.0.1', port: 0 },
+    target: { nodeId: 'gpu', host: '127.0.0.1', port: 8000 },
+  };
+  const config = { routes: [route], servers: [{ id: 'gpu', name: 'GPU Server', host: 'gpu.example.com', port: 22, username: 'ubuntu', authMode: 'agent' }] };
+  const manager = {
+    get: async () => { throw Object.assign(new Error('All configured authentication methods failed'), { level: 'client-authentication' }); },
+    closeAll() {},
+  };
+  const engine = new RelayEngine(() => config, manager);
+  context.after(() => engine.shutdown());
+  await assert.rejects(engine.start(route.id));
+  const { diagnosis } = engine.status(route.id);
+  assert.equal(diagnosis.id, 'ssh-auth-rejected');
+  assert.match(diagnosis.summary, /SSH agent/);
+});
+
+test('a dropped SSH dependency is diagnosed as a lost connection', async (context) => {
+  class ClosingRemote extends EventEmitter {
+    constructor() {
+      super();
+      this.server = { id: 'gpu' };
+    }
+
+    dial(_sourceAddress, _sourcePort, host, port) {
+      return dialLocal(host, port);
+    }
+  }
+  const remote = new ClosingRemote();
+  const route = {
+    id: 'lost', name: 'Lost', protocol: 'tcp', reconnect: false,
+    source: { nodeId: 'local', bindHost: '127.0.0.1', port: 0 },
+    target: { nodeId: 'gpu', host: '127.0.0.1', port: 8000 },
+  };
+  const config = { routes: [route], servers: [{ id: 'gpu', name: 'GPU Server', host: 'gpu.example.com', port: 22 }] };
+  const engine = new RelayEngine(() => config, { get: async () => remote, closeAll() {} });
+  context.after(() => engine.shutdown());
+  await engine.start(route.id);
+  remote.emit('close', { expected: false });
+  await waitFor(() => engine.status(route.id).state === 'error');
+  const { diagnosis } = engine.status(route.id);
+  assert.equal(diagnosis.id, 'ssh-lost');
+  assert.match(diagnosis.title, /GPU Server/);
+});

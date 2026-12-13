@@ -38,6 +38,7 @@ flowchart TD
 - `src/core/connection-manager.js`: SSH authentication, host-key verification, connection reuse, and remote listen/dial operations
 - `src/core/relay-engine.js`: route lifecycle, any-to-any stream relay, statistics, and automatic reconnection
 - `src/core/socks5.js`: unauthenticated SOCKS5 CONNECT parser
+- `src/core/diagnostics.js`: turns a failure, plus the stage where it happened (SSH login, local or remote listen, target dial, lost connection), into a cause and ordered fix-up steps with copyable commands. Only validated hosts and ports are interpolated into commands.
 - `src/core/linux-autostart.js`: creates and removes the XDG autostart desktop entry used for launch-at-sign-in on Linux
 - `src/core/route-intent-store.js`: atomically persists the IDs of explicitly active routes without exposing that state to renderer-supplied configuration
 - `src/main.js`: tray, single-instance handling, IPC, sign-in launch, and storage
@@ -80,6 +81,12 @@ The executable path comes from `resolveLinuxExecutablePath()`, which prefers `pr
 Route restoration is an explicit, off-by-default setting shared by Windows and Linux. `route-intent.json` is owned by the main process and contains only route IDs that the user started; it does not contain endpoints or credentials. Starting a route records intent before connection begins so that an explicitly requested route remains eligible after a transient initial failure. A manual stop removes that intent before closing the listener, while application shutdown deliberately preserves it. At the next launch, PortPatch validates the complete stored configuration, removes IDs for deleted routes, and restores only the remaining saved IDs. Existing exposure consent and host-key checks still apply.
 
 This design fails closed: corrupt state restores nothing, a new installation restores nothing, disabling the setting clears saved intent, and failure to persist intent prevents a route from starting. Recorded routes that enter their configured reconnection loop remain eligible for restoration.
+
+## Failure diagnosis
+
+The engine tags each error with the stage that raised it and the node involved, and `diagnose()` maps that to a diagnosis. Start failures and lost listeners set `status.diagnosis`. A route can also be running while individual connections fail, for example when the target service is down; those failures increment `status.failedConnections` and set `status.lastConnectionError`, so the route shows as degraded instead of silently healthy. SOCKS5 handshake errors from clients are not counted.
+
+Some causes cannot be told apart from this computer. An SSH server answers a refused remote listener with a bare failure, so that diagnosis lists the likely causes (port in use, forwarding policy, privileged port) in order, with the command that checks each on the server.
 
 ## Reconnection
 

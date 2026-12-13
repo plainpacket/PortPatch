@@ -127,6 +127,7 @@ async function testServerConnection(server, secret = {}) {
         ? 'The server host key differs from the trusted value. Check for a man-in-the-middle attack or server reinstallation.'
         : error.message,
       code: mismatch ? 'HOST_KEY_MISMATCH' : error.code,
+      level: error.level,
     }));
     client.once('close', () => finish({
       ok: false,
@@ -252,11 +253,14 @@ class RemoteConnection extends EventEmitter {
       throw error;
     }
     this.assertCurrent(generation);
-    connectConfig.hostVerifier = (key) => (
-      !this.disposed
-      && generation === this.generation
-      && hostKeyFingerprint(key) === this.server.hostFingerprint
-    );
+    let rejectedFingerprint = '';
+    connectConfig.hostVerifier = (key) => {
+      if (this.disposed || generation !== this.generation) return false;
+      const fingerprint = hostKeyFingerprint(key);
+      if (fingerprint === this.server.hostFingerprint) return true;
+      rejectedFingerprint = fingerprint;
+      return false;
+    };
 
     await new Promise((resolve, reject) => {
       const client = new Client();
@@ -296,6 +300,10 @@ class RemoteConnection extends EventEmitter {
         if (this.disposed || generation !== this.generation || this.client !== client) {
           fail(this.cancellationError());
           return;
+        }
+        if (rejectedFingerprint) {
+          error.code = 'HOST_KEY_MISMATCH';
+          error.offeredFingerprint = rejectedFingerprint;
         }
         this.logger('error', `${this.server.name} SSH error`, { serverId: this.server.id, error: error.message });
         fail(error);
