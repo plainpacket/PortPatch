@@ -48,7 +48,7 @@ function registerMockIpc() {
       { id: '2', timestamp: new Date().toISOString(), level: 'warn', message: 'Research server SSH disconnected', details: { serverId: 'lab' } },
     ],
     platform: 'win32',
-    version: '0.4.2-test',
+    version: '0.5.0-test',
   }));
   ipcMain.handle('config:save', async (_event, payload) => {
     configSaveCount += 1;
