@@ -16,7 +16,7 @@ async function withTemporaryStore(context, safeStorage) {
   return store;
 }
 
-test('secrets round-trip through the Electron 43 asynchronous safeStorage API', async (context) => {
+test('secrets round-trip through the asynchronous safeStorage API', async (context) => {
   const safeStorage = {
     isAsyncEncryptionAvailable: async () => true,
     isEncryptionAvailable: () => true,
@@ -29,6 +29,22 @@ test('secrets round-trip through the Electron 43 asynchronous safeStorage API', 
   const store = await withTemporaryStore(context, safeStorage);
   await store.update('server', { password: 'secret', passphrase: 'phrase' }, TEST_BINDING);
   assert.deepEqual(await store.get('server', {}, TEST_BINDING), { password: 'secret', passphrase: 'phrase' });
+});
+
+test('the deprecated synchronous safeStorage API is not used when the asynchronous one works', async (context) => {
+  const deprecated = () => { throw new Error('The synchronous safeStorage API was called.'); };
+  const safeStorage = {
+    isAsyncEncryptionAvailable: async () => true,
+    isEncryptionAvailable: deprecated,
+    encryptString: deprecated,
+    decryptString: deprecated,
+    encryptStringAsync: async (value) => Buffer.from(`encrypted:${value}`),
+    decryptStringAsync: async (buffer) => ({ result: buffer.toString().replace(/^encrypted:/, '') }),
+  };
+  const store = await withTemporaryStore(context, safeStorage);
+  assert.equal((await store.encryptionStatus()).available, true);
+  await store.update('server', { password: 'secret' }, TEST_BINDING);
+  assert.deepEqual(await store.get('server', {}, TEST_BINDING), { password: 'secret' });
 });
 
 test('secrets round-trip when Electron exposes only synchronous safeStorage', async (context) => {

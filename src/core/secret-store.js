@@ -24,7 +24,9 @@ class SecretStore {
 
   async encryptionStatus() {
     const asyncAvailable = await this.asyncEncryptionAvailable();
-    const syncAvailable = typeof this.safeStorage.isEncryptionAvailable === 'function'
+    // The synchronous API is deprecated in Electron 45 and removed in 46, so
+    // it is only a fallback for runtimes without the asynchronous one.
+    const syncAvailable = !asyncAvailable && typeof this.safeStorage.isEncryptionAvailable === 'function'
       ? this.safeStorage.isEncryptionAvailable()
       : false;
     const backend = this.selectedBackend();
@@ -144,7 +146,9 @@ class SecretStore {
       if (!Buffer.isBuffer(buffer)) throw new Error('The operating-system encryption result is invalid.');
       return Buffer.from(buffer).toString('base64');
     }
-    if (!this.safeStorage.isEncryptionAvailable()) throw new Error('Operating-system encryption is unavailable.');
+    if (typeof this.safeStorage.isEncryptionAvailable !== 'function' || !this.safeStorage.isEncryptionAvailable()) {
+      throw new Error('Operating-system encryption is unavailable.');
+    }
     return this.safeStorage.encryptString(value).toString('base64');
   }
 
@@ -158,6 +162,7 @@ class SecretStore {
       if (typeof decrypted !== 'string') throw new Error('The operating-system decryption result is invalid.');
       return decrypted;
     }
+    if (typeof this.safeStorage.decryptString !== 'function') throw new Error('Operating-system encryption is unavailable.');
     return this.safeStorage.decryptString(buffer);
   }
 
