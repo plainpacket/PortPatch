@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain } = require('electron');
+const { STAGES, diagnose } = require('../src/core/diagnostics');
 
 const outputDirectory = path.resolve(process.argv[2] || path.join(process.cwd(), 'visual-test-output'));
 
@@ -30,6 +31,7 @@ const demoStatuses = {
 };
 
 let configSaveCount = 0;
+const copiedTexts = [];
 
 function response(value) {
   return { ok: true, value };
@@ -59,6 +61,10 @@ function registerMockIpc() {
   for (const channel of ['server:probe-key', 'server:test', 'route:start', 'route:stop', 'route:start-all', 'route:stop-all', 'window:set-theme', 'window:show', 'app:quit', 'dialog:select-key']) {
     ipcMain.handle(channel, () => response(null));
   }
+  ipcMain.handle('clipboard:write-text', (_event, payload) => {
+    copiedTexts.push(payload?.text);
+    return response(null);
+  });
   ipcMain.handle('ssh-keys:list', () => response([
     { name: 'id_ed25519', path: 'C:\\Users\\demo\\.ssh\\id_ed25519', preferred: true },
     { name: 'project-key', path: 'C:\\Users\\demo\\.ssh\\project-key', preferred: false },
@@ -310,6 +316,69 @@ async function run() {
   await executeChecked(window, 'select route', `document.querySelector('[data-route-list-id="llm"]').click()`);
   await new Promise((resolve) => setTimeout(resolve, 200));
   await capture(window, '02-route-inspector.png');
+
+  const remoteBindError = Object.assign(new Error('Unable to bind to 127.0.0.1:1080'), {});
+  window.webContents.send('route:status', {
+    ...demoStatuses.internet,
+    state: 'error',
+    retryInMs: null,
+    lastError: remoteBindError.message,
+    diagnosis: diagnose(remoteBindError, {
+      stage: STAGES.REMOTE_LISTEN,
+      platform: 'win32',
+      node: { kind: 'server', ...demoConfig.servers.find((server) => server.id === 'lab') },
+      bindHost: '127.0.0.1',
+      port: 1080,
+    }),
+  });
+  await executeChecked(window, 'select failed route', `document.querySelector('[data-route-list-id="internet"]').click()`);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const diagnosisCard = await executeChecked(window, 'inspect route diagnosis', `({
+    id: document.querySelector('#inspector-content .diagnosis-card')?.dataset.diagnosisId,
+    copyButtons: document.querySelectorAll('#inspector-content [data-copy-command]').length,
+    firstCommand: document.querySelector('#inspector-content [data-copy-command]')?.dataset.copyCommand,
+  })`);
+  if (diagnosisCard.id !== 'remote-listen-refused' || diagnosisCard.copyButtons < 2) {
+    throw new Error(`Route diagnosis validation failed: ${JSON.stringify(diagnosisCard)}`);
+  }
+  await capture(window, '02b-route-diagnosis.png');
+  await executeChecked(window, 'copy a diagnosis command', `document.querySelector('#inspector-content [data-copy-command]').click()`);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  if (copiedTexts.at(-1) !== diagnosisCard.firstCommand) {
+    throw new Error(`Copying a diagnosis command failed: ${JSON.stringify(copiedTexts)}`);
+  }
+
+  const refused = Object.assign(new Error('(SSH) Channel open failure: Connection refused'), { reason: 2 });
+  window.webContents.send('route:status', {
+    ...demoStatuses.llm,
+    failedConnections: 3,
+    lastConnectionError: {
+      message: refused.message,
+      at: new Date().toISOString(),
+      destination: '127.0.0.1:8000',
+      diagnosis: diagnose(refused, {
+        stage: STAGES.DIAL,
+        platform: 'win32',
+        node: { kind: 'server', ...demoConfig.servers.find((server) => server.id === 'gpu') },
+        targetHost: '127.0.0.1',
+        targetPort: 8000,
+      }),
+    },
+  });
+  await executeChecked(window, 'select degraded route', `document.querySelector('[data-route-list-id="llm"]').click()`);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const degraded = await executeChecked(window, 'inspect degraded route', `({
+    edgeDegraded: document.querySelector('[data-edge-id="llm"] .route-edge')?.classList.contains('degraded'),
+    warning: document.querySelector('#inspector-content .diagnosis-card.warning')?.dataset.diagnosisId,
+    label: document.querySelector('[data-edge-id="llm"] .edge-label-protocol')?.textContent,
+  })`);
+  if (!degraded.edgeDegraded || degraded.warning !== 'dial-refused' || !/3 failed/.test(degraded.label)) {
+    throw new Error(`Degraded route validation failed: ${JSON.stringify(degraded)}`);
+  }
+  await capture(window, '02c-connection-failures.png');
+  window.webContents.send('route:status', demoStatuses.internet);
+  window.webContents.send('route:status', demoStatuses.llm);
+  await executeChecked(window, 'reselect route', `document.querySelector('[data-route-list-id="llm"]').click()`);
 
   await executeChecked(window, 'create an inline route by dragging an edge', `(() => {
     const viewport = document.querySelector('#canvas-viewport');

@@ -5,6 +5,7 @@ const path = require('node:path');
 const {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -26,6 +27,7 @@ const { shouldValidateCredentialUpdate, validateCredentialUpdate } = require('./
 const { discoverPrivateKeys } = require('./core/ssh-key-discovery');
 const { resolveLinuxExecutablePath, setLinuxAutostart } = require('./core/linux-autostart');
 const { RouteIntentStore, selectResumableRouteIds } = require('./core/route-intent-store');
+const { STAGES, diagnose } = require('./core/diagnostics');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
@@ -80,6 +82,29 @@ function handle(channel, callback) {
       return { ok: false, error: serializeError(error) };
     }
   });
+}
+
+function withDiagnosis(result, server) {
+  if (!result || result.ok) return result;
+  try {
+    const diagnosis = diagnose(
+      Object.assign(new Error(result.message || 'The SSH connection failed.'), {
+        code: result.code,
+        level: result.level,
+        offeredFingerprint: result.mismatch ? result.fingerprint : undefined,
+      }),
+      {
+        stage: STAGES.SSH,
+        platform: process.platform,
+        localName: configStore?.get().localNode.name,
+        node: { ...server, kind: 'server' },
+      },
+    );
+    return { ...result, diagnosis };
+  } catch (error) {
+    log('warn', 'Could not build a diagnosis for a connection test.', { error: error.message });
+    return result;
+  }
 }
 
 function iconImage(forTray = false) {
@@ -523,7 +548,7 @@ function registerIpc() {
 
   handle('server:probe-key', async ({ server } = {}) => {
     if (!server?.host) throw new Error('A server address is required.');
-    return probeServerHostKey(server);
+    return withDiagnosis(await probeServerHostKey(server), server);
   });
 
   handle('server:test', async ({ server, credentialDraft } = {}) => {
@@ -542,7 +567,7 @@ function registerIpc() {
       serverId: server.id,
       fingerprint: result.fingerprint,
     });
-    return result;
+    return withDiagnosis(result, server);
   });
 
   handle('route:start', async ({ routeId }) => {
@@ -561,6 +586,10 @@ function registerIpc() {
     applyWindowTheme(theme === 'light' ? 'light' : 'dark');
   });
   handle('window:show', async () => showMainWindow());
+  handle('clipboard:write-text', async ({ text } = {}) => {
+    if (typeof text !== 'string' || !text || text.length > 4096) throw new Error('Nothing to copy.');
+    await clipboard.writeText(text);
+  });
   handle('app:quit', async () => app.quit());
 }
 

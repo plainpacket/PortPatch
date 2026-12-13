@@ -154,6 +154,52 @@ function statusClass(status) {
   return ['starting', 'running', 'reconnecting', 'error'].includes(status?.state) ? status.state : 'idle';
 }
 
+function degradedClass(status) {
+  return status?.state === 'running' && Number(status.failedConnections) > 0 ? 'degraded' : '';
+}
+
+function plural(count, noun) {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+function diagnosisTemplate(diagnosis, { tone = 'error', kicker = '', footer = '' } = {}) {
+  if (!diagnosis) return '';
+  const steps = (diagnosis.steps || []).map((step) => `
+    <li>
+      <span>${escapeHtml(step.text)}</span>
+      ${step.command ? `
+        <div class="diagnosis-command">
+          ${step.where ? `<span class="diagnosis-where">${escapeHtml(step.where)}</span>` : ''}
+          <div class="diagnosis-command-row"><code>${escapeHtml(step.command)}</code><button class="diagnosis-copy" type="button" data-copy-command="${escapeHtml(step.command)}">Copy</button></div>
+        </div>` : ''}
+    </li>`).join('');
+  return `
+    <div class="diagnosis-card ${tone}" data-diagnosis-id="${escapeHtml(diagnosis.id)}">
+      ${kicker ? `<span class="diagnosis-kicker">${escapeHtml(kicker)}</span>` : ''}
+      <strong class="diagnosis-title">${escapeHtml(diagnosis.title)}</strong>
+      <p class="diagnosis-summary">${escapeHtml(diagnosis.summary)}</p>
+      ${steps ? `<ol class="diagnosis-steps">${steps}</ol>` : ''}
+      ${diagnosis.detail ? `<div class="diagnosis-detail">Error: ${escapeHtml(diagnosis.detail)}</div>` : ''}
+      ${footer ? `<div class="diagnosis-footer">${escapeHtml(footer)}</div>` : ''}
+    </div>`;
+}
+
+function routeErrorTemplate(status) {
+  if (!status.lastError) return '';
+  const retry = status.retryInMs ? `Retrying in ${Math.ceil(status.retryInMs / 1000)} seconds.` : '';
+  if (status.diagnosis) return diagnosisTemplate(status.diagnosis, { kicker: 'WHY THIS ROUTE IS NOT RUNNING', footer: retry });
+  return `<div class="error-card">${escapeHtml(status.lastError)}${retry ? `<br>${escapeHtml(retry)}` : ''}</div>`;
+}
+
+function connectionFailureTemplate(status) {
+  const failure = status.lastConnectionError;
+  if (!status.desired || !Number(status.failedConnections) || !failure) return '';
+  const kicker = `${plural(Number(status.failedConnections), 'connection')} failed since the route started`;
+  const footer = `Last failure at ${new Date(failure.at).toLocaleTimeString('en-US', { hour12: false })}${failure.destination ? ` while connecting to ${failure.destination}` : ''}.`;
+  if (failure.diagnosis) return diagnosisTemplate(failure.diagnosis, { tone: 'warning', kicker: kicker.toUpperCase(), footer });
+  return `<div class="error-card">${escapeHtml(kicker)}: ${escapeHtml(failure.message)}<br>${escapeHtml(footer)}</div>`;
+}
+
 function formatBytes(value) {
   const bytes = Number(value || 0);
   if (bytes < 1024) return `${bytes} B`;
@@ -264,7 +310,7 @@ function renderSidebar() {
       <button class="side-item ${state.selectedRouteId === route.id ? 'selected' : ''}" data-route-list-id="${escapeHtml(route.id)}" type="button">
         <span class="side-icon">${route.protocol === 'socks5' ? 'S5' : 'TCP'}</span>
         <span class="side-copy"><strong>${escapeHtml(route.name)}</strong><span>${escapeHtml(nodeName(route.source.nodeId))} :${route.source.port} &rarr; ${escapeHtml(nodeName(route.target.nodeId))}</span></span>
-        <i class="side-state ${statusClass(status)}"></i>
+        <i class="side-state ${statusClass(status)} ${degradedClass(status)}"></i>
       </button>`;
   }).join('') : '<div class="side-empty">Hold Ctrl and drag one node<br>onto another to create a route.</div>';
 
@@ -472,11 +518,11 @@ function renderEdges() {
     const labelWidth = Math.max(96, Math.min(230, 34 + `${labelSource} -> ${labelTarget}`.length * 5.7));
     return `
       <g class="edge-group" data-edge-id="${escapeHtml(route.id)}">
-        <path class="route-edge ${statusClass(status)} ${selected}" d="${path}"></path>
+        <path class="route-edge ${statusClass(status)} ${degradedClass(status)} ${selected}" d="${path}"></path>
         <path class="route-edge-hit" d="${path}"></path>
         <rect class="edge-label-bg" x="${x - labelWidth / 2}" y="${y - 10}" width="${labelWidth}" height="29"></rect>
         <text class="edge-label" x="${x}" y="${y + 1}"><tspan>${escapeHtml(labelSource)}</tspan><tspan class="edge-label-arrow"> &#8594; </tspan><tspan>${escapeHtml(labelTarget)}</tspan></text>
-        <text class="edge-label-protocol" x="${x}" y="${y + 12}">${status.activeConnections || 0} connections</text>
+        <text class="edge-label-protocol" x="${x}" y="${y + 12}">${status.activeConnections || 0} connections${degradedClass(status) ? ` - ${status.failedConnections} failed` : ''}</text>
       </g>`;
   }).join('');
   $('#edges').innerHTML = groups;
@@ -710,6 +756,8 @@ function selectRoute(routeId) {
   renderInspector();
 }
 
+let lastRouteInspectorHtml = '';
+
 function renderInspector() {
   const route = state.config.routes.find((item) => item.id === state.selectedRouteId);
   const node = state.selectedNodeId ? nodeById(state.selectedNodeId) : null;
@@ -717,6 +765,7 @@ function renderInspector() {
   $('#inspector-empty').classList.toggle('is-hidden', hasSelection);
   $('#inspector-content').classList.toggle('is-hidden', !hasSelection);
   if (!route && node) {
+    lastRouteInspectorHtml = '';
     $('#inspector-content').classList.remove('is-hidden');
     const related = state.config.routes.filter((item) => item.source.nodeId === node.id || item.target.nodeId === node.id);
     const exposures = node.id === 'local' ? localExposureRoutes() : [];
@@ -735,6 +784,7 @@ function renderInspector() {
   }
   if (!route) return;
   if (state.routeEditor?.inline) {
+    lastRouteInspectorHtml = '';
     const content = $('#inspector-content');
     content.classList.remove('is-hidden');
     // Status and traffic updates re-render the inspector several times per
@@ -750,7 +800,7 @@ function renderInspector() {
   const isDraft = Boolean(state.routeEditor?.isNew && state.routeEditor.routeId === route.id);
   const isRunning = status.desired;
   const targetAddress = route.protocol === 'socks5' ? 'Determined per request' : `${route.target.host}:${route.target.port}`;
-  $('#inspector-content').innerHTML = `
+  const html = `
     <span class="inspector-kicker">${route.protocol === 'socks5' ? 'SOCKS5 EGRESS' : 'TCP ROUTE'}</span>
     <div class="inspector-title-row">
       <h2>${escapeHtml(route.name)}</h2>
@@ -767,7 +817,6 @@ function renderInspector() {
       <div class="metric"><span>Sent</span><strong>${formatBytes(status.bytesUp)}</strong></div>
       <div class="metric"><span>Received</span><strong>${formatBytes(status.bytesDown)}</strong></div>
     </div>
-    ${status.lastError ? `<div class="error-card">${escapeHtml(status.lastError)}${status.retryInMs ? `<br>Retrying in ${Math.ceil(status.retryInMs / 1000)} seconds.` : ''}</div>` : ''}
     <div class="route-options">
       <span class="option-chip">${route.reconnect ? 'Automatic reconnection' : 'No reconnection'}</span>
       <span class="option-chip">${escapeHtml(route.source.bindHost)}</span>
@@ -776,7 +825,15 @@ function renderInspector() {
       <button id="route-toggle-button" class="button ${isRunning ? 'button-danger' : 'button-success'} wide" type="button" ${isDraft ? 'disabled' : ''}>${isRunning ? 'Stop route' : 'Start route'}</button>
       <button id="route-edit-button" class="button button-ghost" type="button">Edit settings</button>
       <button id="route-delete-button" class="button button-ghost" type="button">Delete route</button>
-    </div>`;
+    </div>
+    ${routeErrorTemplate(status)}
+    ${connectionFailureTemplate(status)}`;
+  const content = $('#inspector-content');
+  // Unchanged markup is left alone so a text selection inside a command
+  // survives the frequent status events of an idle or failed route.
+  if (lastRouteInspectorHtml === html) return;
+  content.innerHTML = html;
+  lastRouteInspectorHtml = html;
   if (!isDraft) $('#route-toggle-button').addEventListener('click', () => toggleRoute(route.id));
   $('#route-edit-button').addEventListener('click', () => openRouteEditor(route.id));
   $('#route-delete-button').addEventListener('click', () => deleteRoute(route.id));
@@ -879,6 +936,16 @@ function serverFormTemplate(server, existing, metadata) {
       <button class="button button-ghost" data-close-modal type="button">Cancel</button>
       <button id="save-server" class="button button-primary" type="button">Save</button>
     </div>`;
+}
+
+function showTestFailure(resultBox, result, fallbackMessage = 'The connection test failed.') {
+  if (result?.diagnosis) {
+    resultBox.className = 'test-result diagnosis';
+    resultBox.innerHTML = diagnosisTemplate(result.diagnosis);
+    return;
+  }
+  resultBox.className = 'test-result error';
+  resultBox.textContent = result?.message || fallbackMessage;
 }
 
 function readServerForm(base) {
@@ -998,8 +1065,7 @@ function openServerModal(serverId = null) {
       if (!draft.hostFingerprint) {
         const probe = await api.probeServerKey(draft);
         if (!probe.ok || !probe.fingerprint) {
-          resultBox.className = 'test-result error';
-          resultBox.textContent = probe.message || 'The server did not provide a host key.';
+          showTestFailure(resultBox, probe, 'The server did not provide a host key.');
           return;
         }
         const accepted = window.confirm(`The server presented this SHA-256 host-key fingerprint:\n\n${probe.fingerprint}\n\nNo password or private key has been sent. Continue only after verifying the fingerprint with the server administrator or another trusted source.`);
@@ -1014,8 +1080,7 @@ function openServerModal(serverId = null) {
       resultBox.textContent = 'Testing SSH authentication with the verified host key...';
       const result = await api.testServer(draft, credentialDraft);
       if (!result.ok) {
-        resultBox.className = 'test-result error';
-        resultBox.textContent = result.message;
+        showTestFailure(resultBox, result);
         return;
       }
       resultBox.className = 'test-result ok';
@@ -1513,6 +1578,18 @@ function bindStaticEvents() {
   window.addEventListener('blur', () => $('#graph-canvas').classList.remove('connecting-mode'));
   $('#modal-backdrop').addEventListener('pointerdown', (event) => {
     if (event.target === $('#modal-backdrop')) closeModal();
+  });
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-copy-command]');
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      await api.copyText(button.dataset.copyCommand);
+      toast('Command copied.', 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;

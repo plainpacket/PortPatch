@@ -24,6 +24,7 @@ Current version: `0.4.2` - MIT License
 - SHA-256 SSH host-key verification and pinning
 - Per-route start and stop controls with exponential-backoff reconnection
 - Active connection counts, byte counters, errors, and retry status
+- Failure diagnosis: when a route or connection test fails, PortPatch explains the likely cause and lists the checks to run, with copyable commands for this computer or the server; routes whose connections fail while they keep listening are marked as degraded
 - Password and key-passphrase protection through Electron `safeStorage` (Windows DPAPI, macOS Keychain, or a Linux secret service such as GNOME Keyring or KWallet)
 - Close to tray, start all, stop all, and quit controls
 - Optional launch at sign-in (Windows Login Items or a Linux XDG autostart entry)

@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('sshRouter', Object.freeze({
   startAll: () => invoke('route:start-all'),
   stopAll: () => invoke('route:stop-all'),
   showWindow: () => invoke('window:show'),
+  copyText: (text) => invoke('clipboard:write-text', { text }),
   quit: () => invoke('app:quit'),
   onRouteStatus: (callback) => subscribe('route:status', callback),
   onLog: (callback) => subscribe('app:log', callback),
