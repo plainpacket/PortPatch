@@ -147,3 +147,62 @@ test('real ssh2 forwardIn(A) to forwardOut(B) relays data between servers', asyn
     await new Promise((resolve) => echo.close(resolve));
   }
 });
+
+test('real ssh2 failures produce the matching diagnoses', async (context) => {
+  const ssh2Root = path.dirname(require.resolve('ssh2/package.json'));
+  const hostKey = fs.readFileSync(path.join(ssh2Root, 'test', 'fixtures', 'ssh_host_rsa_key'));
+  const parsedKey = utils.parseKey(hostKey);
+  if (parsedKey instanceof Error) throw parsedKey;
+  const fingerprint = hostKeyFingerprint(parsedKey.getPublicSSH());
+  const ssh = createForwardingSshServer(hostKey);
+  const sshPort = await ssh.listen();
+  const occupied = net.createServer(() => {});
+  const occupiedPort = await listenNet(occupied);
+  const closed = net.createServer(() => {});
+  const closedPort = await listenNet(closed);
+  await new Promise((resolve) => closed.close(resolve));
+  context.after(async () => {
+    await ssh.close();
+    await new Promise((resolve) => occupied.close(resolve));
+  });
+
+  const server = { id: 'srv', name: 'Test Server', host: '127.0.0.1', port: sshPort, username: 'dev', authMode: 'password', keyPath: '', hostFingerprint: fingerprint };
+  const routes = [
+    {
+      id: 'bind-refused', name: 'Bind refused', protocol: 'tcp', reconnect: false, allowExternal: true,
+      source: { nodeId: 'srv', bindHost: '127.0.0.1', port: occupiedPort },
+      target: { nodeId: 'local', host: '127.0.0.1', port: 1 },
+    },
+    {
+      id: 'dial-refused', name: 'Dial refused', protocol: 'tcp', reconnect: false,
+      source: { nodeId: 'local', bindHost: '127.0.0.1', port: 0 },
+      target: { nodeId: 'srv', host: '127.0.0.1', port: closedPort },
+    },
+  ];
+  const run = async (serverOverrides, password, routeId) => {
+    const config = { servers: [{ ...server, ...serverOverrides }], routes };
+    const manager = new ConnectionManager(() => config, async () => ({ password }));
+    const engine = new RelayEngine(() => config, manager);
+    try {
+      await engine.start(routeId).catch(() => {});
+      if (engine.status(routeId).state === 'running') {
+        const socket = await connect(engine.status(routeId).boundPort);
+        socket.resume();
+        await new Promise((resolve) => socket.once('close', resolve));
+        for (let attempt = 0; attempt < 100 && !engine.status(routeId).failedConnections; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+      return engine.status(routeId);
+    } finally {
+      await engine.shutdown();
+    }
+  };
+
+  assert.equal((await run({}, 'secret', 'bind-refused')).diagnosis?.id, 'remote-listen-refused');
+  assert.equal((await run({}, 'secret', 'dial-refused')).lastConnectionError?.diagnosis?.id, 'dial-refused');
+  assert.equal((await run({}, 'wrong', 'bind-refused')).diagnosis?.id, 'ssh-auth-rejected');
+  const changed = await run({ hostFingerprint: 'SHA256:previously-trusted-key' }, 'secret', 'bind-refused');
+  assert.equal(changed.diagnosis?.id, 'ssh-host-key-changed');
+  assert.ok(changed.diagnosis.steps.some((step) => step.text.includes(fingerprint)));
+});
