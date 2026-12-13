@@ -18,6 +18,7 @@
     "demo:tray": "electron scripts/capture-tray-demo.js",
     "icons": "electron scripts/rasterize-icons.js",
     "test:electron-runtime": "electron test/electron-runtime-smoke.js",
+    "test:visual": "electron test/visual-smoke.js",
     "pack": "electron-builder --dir",
     "dist": "pnpm dist:win",
     "dist:win": "electron-builder --win portable --publish never",

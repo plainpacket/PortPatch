@@ -98,6 +98,8 @@ pnpm test
 pnpm start
 ```
 
+`pnpm test:visual` drives the real renderer against mocked IPC and needs a display. It writes screenshots, plus `error.txt` on failure, to `visual-test-output/`.
+
 Regenerate the README demos with `pnpm demo` and `pnpm demo:tray`.
 
 Build the portable Windows executable:
